@@ -103,24 +103,116 @@ async def contact_manager(message: Message) -> None:
     await message.answer(LEXICON_RU["contact"])
 
 
-@router.callback_query(F.data.startswith("cat:"))
-async def show_category(callback: CallbackQuery):
-    # TODO: здесь позже подтягиваем товары из БД по категории
-    code = callback.data.split(":", maxsplit=1)[1]
-
-    text_map = {
-        "summer": "Категория: Летние берцы",
-        "winter": "Категория: Зимние берцы",
-        "tactical": "Категория: Тактические ботинки",
-        "light": "Категория: Облегчённые модели",
-        "sale": "Категория: Распродажа",
+def _code_to_category_slug(code: str) -> str | None:
+    mapping = {
+        "summer": "summer",
+        "winter": "winter",
+        "tactical": "tactical",
+        "light": "light",
+        "sale": "sale",
     }
+    return mapping.get(code)
 
-    await callback.message.edit_text(
-        f"{text_map.get(code, 'Категория')}.\n\n"
-        "Сюда выведем список моделей (карточки товаров).",
-        reply_markup=callback.message.reply_markup,
+
+def _build_product_text(row) -> str:
+    parts: list[str] = [row["name"]]
+
+    if row.get("price") is not None:
+        parts.append(f"\nЦена: {row['price']} ₽")
+
+    if row.get("color"):
+        parts.append(f"Цвет: {row['color']}")
+
+    if row.get("upper_material"):
+        parts.append(f"Материал верха: {row['upper_material']}")
+
+    if row.get("sole_type"):
+        parts.append(f"Тип подошвы: {row['sole_type']}")
+
+    parts.append(
+        f"Утепление: {'есть' if row.get('has_insulation') else 'нет'}"
     )
+    parts.append(
+        f"Водозащита: {'да' if row.get('is_waterproof') else 'нет'}"
+    )
+
+    if row.get("description"):
+        parts.append("")
+        parts.append(row["description"])
+
+    return "\n".join(parts)
+
+
+async def _send_product_card(callback: CallbackQuery, product_row, db):
+    product_id = product_row["id"]
+    text = _build_product_text(product_row)
+
+    photos = await db.fetch(
+        """
+        SELECT file_id
+        FROM product_photos
+        WHERE product_id = $1
+        ORDER BY position
+        """,
+        product_id,
+    )
+
+    if photos:
+        file_id = photos[0]["file_id"]
+        await callback.message.answer_photo(
+            file_id,
+            caption=text,
+            reply_markup=get_product_card_kb(product_id),
+        )
+    else:
+        await callback.message.answer(
+            text,
+            reply_markup=get_product_card_kb(product_id),
+        )
+
+
+@router.callback_query(F.data.startswith("cat:"))
+async def show_category(callback: CallbackQuery, db):
+    code = callback.data.split(":", maxsplit=1)[1]
+    slug = _code_to_category_slug(code)
+
+    if slug is None:
+        await callback.answer("Категория не найдена.", show_alert=True)
+        return
+
+    category = await db.fetchrow(
+        "SELECT id, name FROM product_categories WHERE slug = $1",
+        slug,
+    )
+    if category is None:
+        await callback.answer("Категория ещё не настроена.", show_alert=True)
+        return
+
+    product = await db.fetchrow(
+        """
+        SELECT
+            id,
+            name,
+            description,
+            price,
+            color,
+            upper_material,
+            sole_type,
+            has_insulation,
+            is_waterproof
+        FROM products
+        WHERE category_id = $1
+        ORDER BY id
+        LIMIT 1
+        """,
+        category["id"],
+    )
+
+    if product is None:
+        await callback.answer("В этой категории пока нет товаров.", show_alert=True)
+        return
+
+    await _send_product_card(callback, product, db)
     await callback.answer()
 
 
@@ -488,9 +580,3 @@ async def repeat_order(callback: CallbackQuery, db):
 
     # Переиспользуем хэндлер корзины
     await show_cart(callback.message, db)
-
-
-@router.callback_query(F.data == "cart:nop")
-async def cart_nop(callback: CallbackQuery):
-    # Ничего не делаем, просто закрываем "часики".
-    await callback.answer()

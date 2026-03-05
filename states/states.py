@@ -10,3 +10,9 @@ class CheckoutStates(StatesGroup):
     confirm = State()
 
 
+class AdminProductStates(StatesGroup):
+    product_id = State()
+    edit_description = State()
+    edit_price = State()
+    add_photo = State()
+

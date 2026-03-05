@@ -8,8 +8,8 @@ from aiogram.client.default import DefaultBotProperties
 from config.config import conf
 from keyboards.set_menu import set_main_menu
 from database.connection import db
-from database.db import create_tables
-from handlers import private_user
+from database.db import create_tables, ensure_initial_data
+from handlers import private_user, admin
 from middlewares.database import DatabaseMiddleware
 
 # Настройка логирования
@@ -33,6 +33,11 @@ async def main():
     await create_tables()
     logger.info("Database tables checked/created.")
 
+    # Заполняем базовые категории и демонстрационный товар
+    logger.info("Ensuring initial catalog data...")
+    await ensure_initial_data()
+    logger.info("Initial catalog data ready.")
+
     storage = MemoryStorage()
 
     # Инициализируем бота и диспетчера
@@ -45,6 +50,7 @@ async def main():
 
     # Регистрируем роутеры
     dp.include_router(private_user.router)
+    dp.include_router(admin.router)
 
     # Установка команд меню
     await set_main_menu(bot)
