@@ -1,1 +1,496 @@
+from aiogram import Router, F, Bot
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
+from config.config import conf
+from lexicon.lexicon_ru import LEXICON_RU
+from keyboards.flow_kb import (
+    get_main_menu_kb,
+    get_categories_kb,
+    get_product_card_kb,
+    get_cart_kb,
+)
+from states.states import CheckoutStates
+
+router = Router()
+
+
+ORDER_STATUS_TITLES = {
+    "new": "Новый",
+    "confirmed": "Подтверждён",
+    "assembling": "В сборке",
+    "shipped": "Отправлен",
+    "completed": "Завершён",
+}
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message) -> None:
+    await message.answer(
+        text=LEXICON_RU["start"],
+        reply_markup=get_main_menu_kb(),
+    )
+
+
+@router.message(Command("catalog"))
+@router.message(F.text == "🥾 Каталог")
+async def open_catalog(message: Message) -> None:
+    await message.answer(
+        text=LEXICON_RU["catalog"],
+        reply_markup=get_categories_kb(),
+    )
+
+
+@router.message(F.text == "🔥 Акции")
+async def promotions(message: Message) -> None:
+    await message.answer(LEXICON_RU["promotions"])
+
+
+@router.message(F.text == "👤 Личный кабинет")
+async def profile(message: Message, db) -> None:
+    user_id = message.from_user.id
+
+    rows = await db.fetch(
+        """
+        SELECT id, status, total_amount, created_at
+        FROM orders
+        WHERE user_id = $1
+        ORDER BY id DESC
+        LIMIT 10
+        """,
+        user_id,
+    )
+
+    if not rows:
+        await message.answer(
+            f"{LEXICON_RU['profile']}\n\n{LEXICON_RU['profile_no_orders']}"
+        )
+        return
+
+    lines: list[str] = [LEXICON_RU["profile_orders_title"], ""]
+    for row in rows:
+        status_title = ORDER_STATUS_TITLES.get(row["status"], row["status"])
+        lines.append(
+            f"№{row['id']} — {row['total_amount']} ₽ — {status_title}"
+        )
+
+    lines.append("")
+    lines.append("Чтобы повторить заказ, выберите его ниже.")
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"🔁 Повторить заказ №{row['id']}",
+                    callback_data=f"order:repeat:{row['id']}",
+                )
+            ]
+            for row in rows
+        ]
+    )
+
+    await message.answer("\n".join(lines), reply_markup=kb)
+
+
+@router.message(F.text == "📦 Доставка и оплата")
+async def delivery(message: Message) -> None:
+    await message.answer(LEXICON_RU["delivery"])
+
+
+@router.message(F.text == "📞 Связь с менеджером")
+async def contact_manager(message: Message) -> None:
+    await message.answer(LEXICON_RU["contact"])
+
+
+@router.callback_query(F.data.startswith("cat:"))
+async def show_category(callback: CallbackQuery):
+    # TODO: здесь позже подтягиваем товары из БД по категории
+    code = callback.data.split(":", maxsplit=1)[1]
+
+    text_map = {
+        "summer": "Категория: Летние берцы",
+        "winter": "Категория: Зимние берцы",
+        "tactical": "Категория: Тактические ботинки",
+        "light": "Категория: Облегчённые модели",
+        "sale": "Категория: Распродажа",
+    }
+
+    await callback.message.edit_text(
+        f"{text_map.get(code, 'Категория')}.\n\n"
+        "Сюда выведем список моделей (карточки товаров).",
+        reply_markup=callback.message.reply_markup,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("sizes:"))
+async def show_sizes_table(callback: CallbackQuery):
+    await callback.answer()
+    await callback.message.answer(LEXICON_RU["sizes_table"])
+
+
+@router.callback_query(F.data.startswith("question:"))
+async def ask_question(callback: CallbackQuery):
+    await callback.answer("Напишите ваш вопрос в чате, менеджер свяжется с вами.")
+
+
+@router.callback_query(F.data.startswith("add_to_cart:"))
+async def add_to_cart(callback: CallbackQuery, db):
+    # Пока карточки товаров заглушки, но корзину уже сохраняем в БД.
+    product_id = int(callback.data.split(":", maxsplit=1)[1])
+    user_id = callback.from_user.id
+
+    await db.execute(
+        """
+        INSERT INTO cart_items (user_id, product_id, quantity)
+        VALUES ($1, $2, 1)
+        ON CONFLICT (user_id, product_id)
+        DO UPDATE SET quantity = cart_items.quantity + 1
+        """,
+        user_id,
+        product_id,
+    )
+
+    await callback.answer("Товар добавлен в корзину.", show_alert=False)
+
+
+async def _load_cart(user_id: int, db):
+    return await db.fetch(
+        """
+        SELECT
+            ci.id AS cart_item_id,
+            ci.quantity,
+            ci.product_id,
+            p.name,
+            p.price
+        FROM cart_items ci
+        JOIN products p ON p.id = ci.product_id
+        WHERE ci.user_id = $1
+        ORDER BY ci.id
+        """,
+        user_id,
+    )
+
+
+def _format_cart_text(items) -> str:
+    if not items:
+        return LEXICON_RU["cart_empty"]
+
+    lines = [LEXICON_RU["cart_title"], ""]
+    total = 0
+
+    for idx, item in enumerate(items, start=1):
+        name = item["name"]
+        price = item["price"]
+        qty = item["quantity"]
+        line_total = price * qty
+        total += line_total
+        lines.append(f"{idx}) {name} — {price} ₽ × {qty} = {line_total} ₽")
+
+    lines.append("")
+    lines.append(f"Итого: {total} ₽")
+    return "\n".join(lines)
+
+
+async def _update_cart_message(message: Message, user_id: int, db):
+    items = await _load_cart(user_id, db)
+    text = _format_cart_text(items)
+    if items:
+        await message.edit_text(text, reply_markup=get_cart_kb(items))
+    else:
+        await message.edit_text(text)
+
+
+@router.message(Command("cart"))
+async def show_cart(message: Message, db):
+    user_id = message.from_user.id
+    items = await _load_cart(user_id, db)
+
+    if not items:
+        await message.answer(LEXICON_RU["cart_empty"])
+        return
+
+    text = _format_cart_text(items)
+    await message.answer(text, reply_markup=get_cart_kb(items))
+
+
+@router.callback_query(F.data.startswith("cart:inc:"))
+async def cart_inc(callback: CallbackQuery, db):
+    user_id = callback.from_user.id
+    cart_item_id = int(callback.data.split(":", maxsplit=2)[2])
+
+    await db.execute(
+        "UPDATE cart_items SET quantity = quantity + 1 WHERE id = $1 AND user_id = $2",
+        cart_item_id,
+        user_id,
+    )
+    await _update_cart_message(callback.message, user_id, db)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cart:dec:"))
+async def cart_dec(callback: CallbackQuery, db):
+    user_id = callback.from_user.id
+    cart_item_id = int(callback.data.split(":", maxsplit=2)[2])
+
+    row = await db.fetchrow(
+        "SELECT quantity FROM cart_items WHERE id = $1 AND user_id = $2",
+        cart_item_id,
+        user_id,
+    )
+    if row is None:
+        await callback.answer("Позиция не найдена в корзине.", show_alert=False)
+        return
+
+    if row["quantity"] <= 1:
+        await db.execute(
+            "DELETE FROM cart_items WHERE id = $1 AND user_id = $2",
+            cart_item_id,
+            user_id,
+        )
+    else:
+        await db.execute(
+            "UPDATE cart_items SET quantity = quantity - 1 WHERE id = $1 AND user_id = $2",
+            cart_item_id,
+            user_id,
+        )
+
+    await _update_cart_message(callback.message, user_id, db)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cart:del:"))
+async def cart_delete(callback: CallbackQuery, db):
+    user_id = callback.from_user.id
+    cart_item_id = int(callback.data.split(":", maxsplit=2)[2])
+
+    await db.execute(
+        "DELETE FROM cart_items WHERE id = $1 AND user_id = $2",
+        cart_item_id,
+        user_id,
+    )
+    await _update_cart_message(callback.message, user_id, db)
+    await callback.answer("Позиция удалена.", show_alert=False)
+
+
+@router.callback_query(F.data == "cart:clear")
+async def cart_clear(callback: CallbackQuery, db):
+    user_id = callback.from_user.id
+    await db.execute("DELETE FROM cart_items WHERE user_id = $1", user_id)
+
+    await callback.message.edit_text(LEXICON_RU["cart_cleared"])
+    await callback.answer()
+
+
+@router.callback_query(F.data == "cart:checkout")
+async def cart_checkout(callback: CallbackQuery, db, state: FSMContext):
+    user_id = callback.from_user.id
+    items = await _load_cart(user_id, db)
+
+    if not items:
+        await callback.answer("Корзина пуста.", show_alert=True)
+        return
+
+    cart_text = _format_cart_text(items)
+    await state.update_data(cart_preview=cart_text)
+    await state.set_state(CheckoutStates.full_name)
+
+    await callback.message.edit_text(
+        cart_text
+        + "\n\n"
+        + LEXICON_RU["checkout_intro"]
+        + "\n\nШаг 1/5: отправьте, пожалуйста, ваше ФИО."
+    )
+    await callback.answer()
+
+
+@router.message(CheckoutStates.full_name)
+async def checkout_full_name(message: Message, state: FSMContext):
+    await state.update_data(full_name=message.text.strip())
+    await state.set_state(CheckoutStates.phone)
+    await message.answer("Шаг 2/5: 📞 отправьте номер телефона.")
+
+
+@router.message(CheckoutStates.phone)
+async def checkout_phone(message: Message, state: FSMContext):
+    await state.update_data(phone=message.text.strip())
+    await state.set_state(CheckoutStates.city)
+    await message.answer("Шаг 3/5: 🏙 Укажите город.")
+
+
+@router.message(CheckoutStates.city)
+async def checkout_city(message: Message, state: FSMContext):
+    await state.update_data(city=message.text.strip())
+    await state.set_state(CheckoutStates.address)
+    await message.answer(
+        "Шаг 4/5: 📦 Адрес доставки или отделение службы доставки."
+    )
+
+
+@router.message(CheckoutStates.address)
+async def checkout_address(message: Message, state: FSMContext):
+    await state.update_data(address=message.text.strip())
+    await state.set_state(CheckoutStates.payment_method)
+    await message.answer(
+        "Шаг 5/5: 💳 Способ оплаты.\n\n"
+        "Пока доступен один вариант: онлайн-оплата через ЮKassa (заглушка).\n"
+        "Отправьте любое сообщение, чтобы подтвердить этот способ."
+    )
+
+
+@router.message(CheckoutStates.payment_method)
+async def checkout_payment(message: Message, state: FSMContext):
+    await state.update_data(payment_method="yookassa_demo")
+    data = await state.get_data()
+
+    summary = (
+        "Проверьте данные заказа:\n\n"
+        f"ФИО: {data.get('full_name')}\n"
+        f"Телефон: {data.get('phone')}\n"
+        f"Город: {data.get('city')}\n"
+        f"Адрес: {data.get('address')}\n"
+        f"Оплата: Онлайн (ЮKassa, заглушка)\n\n"
+        "Если всё верно, отправьте «Да» для подтверждения."
+    )
+
+    await state.set_state(CheckoutStates.confirm)
+    await message.answer(summary)
+
+
+@router.message(CheckoutStates.confirm)
+async def checkout_confirm(message: Message, db, state: FSMContext, bot: Bot):
+    if message.text.lower().strip() not in ("да", "подтверждаю", "ok", "ок"):
+        await message.answer(
+            "Если всё верно, отправьте «Да» для подтверждения."
+        )
+        return
+
+    user_id = message.from_user.id
+    data = await state.get_data()
+
+    items = await _load_cart(user_id, db)
+    if not items:
+        await message.answer("Корзина пуста, оформление отменено.")
+        await state.clear()
+        return
+
+    total = sum(item["price"] * item["quantity"] for item in items)
+
+    order_row = await db.fetchrow(
+        """
+        INSERT INTO orders (
+            user_id, full_name, phone, city, address,
+            payment_method, status, total_amount
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id, created_at
+        """,
+        user_id,
+        data.get("full_name"),
+        data.get("phone"),
+        data.get("city"),
+        data.get("address"),
+        data.get("payment_method", "yookassa_demo"),
+        "new",
+        total,
+    )
+
+    order_id = order_row["id"]
+
+    for item in items:
+        await db.execute(
+            """
+            INSERT INTO order_items (order_id, product_id, quantity, price)
+            VALUES ($1, $2, $3, $4)
+            """,
+            order_id,
+            item["product_id"],
+            item["quantity"],
+            item["price"],
+        )
+
+    await db.execute("DELETE FROM cart_items WHERE user_id = $1", user_id)
+    await state.clear()
+
+    await message.answer(
+        f"✅ Заказ №{order_id} оформлен!\n\n"
+        "Мы свяжемся с вами для подтверждения и уточнения деталей."
+    )
+
+    if conf.ADMIN_CHAT_ID:
+        try:
+            await bot.send_message(
+                int(conf.ADMIN_CHAT_ID),
+                f"📦 Новый заказ №{order_id}\n"
+                f"Пользователь: {data.get('full_name')} (id={user_id})\n"
+                f"Телефон: {data.get('phone')}\n"
+                f"Город: {data.get('city')}\n"
+                f"Адрес: {data.get('address')}\n"
+                f"Сумма: {total} ₽\n\n"
+                f"{_format_cart_text(items)}",
+            )
+        except Exception:
+            # Игнорируем ошибки уведомления админа, чтобы не ломать поток пользователя
+            pass
+
+
+@router.callback_query(F.data == "cart:nop")
+async def cart_nop(callback: CallbackQuery):
+    # Ничего не делаем, просто закрываем "часики".
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("order:repeat:"))
+async def repeat_order(callback: CallbackQuery, db):
+    user_id = callback.from_user.id
+    order_id = int(callback.data.split(":", maxsplit=2)[2])
+
+    order = await db.fetchrow(
+        "SELECT id FROM orders WHERE id = $1 AND user_id = $2",
+        order_id,
+        user_id,
+    )
+    if order is None:
+        await callback.answer("Заказ не найден.", show_alert=True)
+        return
+
+    items = await db.fetch(
+        """
+        SELECT product_id, quantity
+        FROM order_items
+        WHERE order_id = $1
+        """,
+        order_id,
+    )
+
+    if not items:
+        await callback.answer("У этого заказа нет позиций.", show_alert=True)
+        return
+
+    await db.execute("DELETE FROM cart_items WHERE user_id = $1", user_id)
+
+    for item in items:
+        await db.execute(
+            """
+            INSERT INTO cart_items (user_id, product_id, quantity)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (user_id, product_id)
+            DO UPDATE SET quantity = EXCLUDED.quantity
+            """,
+            user_id,
+            item["product_id"],
+            item["quantity"],
+        )
+
+    await callback.answer("Товары из заказа добавлены в корзину.")
+    await callback.message.answer("Заказ повторён. Ваша корзина:")
+
+    # Переиспользуем хэндлер корзины
+    await show_cart(callback.message, db)
+
+
+@router.callback_query(F.data == "cart:nop")
+async def cart_nop(callback: CallbackQuery):
+    # Ничего не делаем, просто закрываем "часики".
+    await callback.answer()
