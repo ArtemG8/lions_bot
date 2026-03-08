@@ -28,10 +28,10 @@ def get_main_menu_kb() -> ReplyKeyboardMarkup:
 
 def get_categories_kb() -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton(text="Летние берцы", callback_data="cat:summer")],
-        [InlineKeyboardButton(text="Зимние берцы", callback_data="cat:winter")],
-        [InlineKeyboardButton(text="Тактические ботинки", callback_data="cat:tactical")],
-        [InlineKeyboardButton(text="Облегчённые модели", callback_data="cat:light")],
+        [InlineKeyboardButton(text="👟 Кроссовки и кеды", callback_data="cat:light")],
+        [InlineKeyboardButton(text="☀ Летняя обувь", callback_data="cat:summer")],
+        [InlineKeyboardButton(text="❄ Зимняя обувь", callback_data="cat:winter")],
+        [InlineKeyboardButton(text="🎯 Тактическая обувь", callback_data="cat:tactical")],
         [InlineKeyboardButton(text="Распродажа", callback_data="cat:sale")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=buttons)

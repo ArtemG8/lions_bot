@@ -1,7 +1,8 @@
 from aiogram import Router, F, Bot
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+from pathlib import Path
 
 from config.config import conf
 from lexicon.lexicon_ru import LEXICON_RU
@@ -158,17 +159,31 @@ async def _send_product_card(callback: CallbackQuery, product_row, db):
     )
 
     if photos:
-        file_id = photos[0]["file_id"]
-        await callback.message.answer_photo(
-            file_id,
-            caption=text,
-            reply_markup=get_product_card_kb(product_id),
-        )
-    else:
-        await callback.message.answer(
-            text,
-            reply_markup=get_product_card_kb(product_id),
-        )
+        file_ref = photos[0]["file_id"]
+
+        # Поддерживаем как локальные пути к файлам, так и старые варианты (file_id/URL)
+        photo_input = None
+        path = Path(file_ref)
+        if path.is_file():
+            photo_input = FSInputFile(path)
+        else:
+            photo_input = file_ref
+
+        try:
+            await callback.message.answer_photo(
+                photo_input,
+                caption=text,
+                reply_markup=get_product_card_kb(product_id),
+            )
+            return
+        except Exception:
+            # Если отправка фото не удалась, покажем карточку без фото
+            pass
+
+    await callback.message.answer(
+        text,
+        reply_markup=get_product_card_kb(product_id),
+    )
 
 
 @router.callback_query(F.data.startswith("cat:"))
@@ -188,6 +203,47 @@ async def show_category(callback: CallbackQuery, db):
         await callback.answer("Категория ещё не настроена.", show_alert=True)
         return
 
+    products = await db.fetch(
+        """
+        SELECT
+            id,
+            name,
+            price
+        FROM products
+        WHERE category_id = $1
+        ORDER BY id
+        LIMIT 50
+        """,
+        category["id"],
+    )
+
+    if not products:
+        await callback.answer("В этой категории пока нет товаров.", show_alert=True)
+        return
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{row['name']}" if row["price"] is None else f"{row['name']} — {row['price']} ₽",
+                    callback_data=f"prod:{row['id']}",
+                )
+            ]
+            for row in products
+        ]
+    )
+
+    await callback.message.edit_text(
+        f"Категория: {category['name']}\n\nВыберите модель:",
+        reply_markup=kb,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("prod:"))
+async def show_product(callback: CallbackQuery, db):
+    product_id = int(callback.data.split(":", maxsplit=1)[1])
+
     product = await db.fetchrow(
         """
         SELECT
@@ -201,15 +257,13 @@ async def show_category(callback: CallbackQuery, db):
             has_insulation,
             is_waterproof
         FROM products
-        WHERE category_id = $1
-        ORDER BY id
-        LIMIT 1
+        WHERE id = $1
         """,
-        category["id"],
+        product_id,
     )
 
     if product is None:
-        await callback.answer("В этой категории пока нет товаров.", show_alert=True)
+        await callback.answer("Товар не найден.", show_alert=True)
         return
 
     await _send_product_card(callback, product, db)
