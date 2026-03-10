@@ -78,3 +78,31 @@ CREATE TABLE IF NOT EXISTS order_items (
 );
 """
 
+
+MANAGER_REQUESTS_TABLE = """
+CREATE TABLE IF NOT EXISTS manager_requests (
+    id SERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    username TEXT,
+    full_name TEXT,
+    product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+    question TEXT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    closed_at TIMESTAMP WITH TIME ZONE
+);
+"""
+
+
+PROMOTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS promotions (
+    id SERIAL PRIMARY KEY,
+    title VARCHAR(200) NOT NULL,
+    body TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+

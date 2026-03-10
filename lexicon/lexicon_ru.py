@@ -19,6 +19,7 @@ LEXICON_RU = {
     "checkout_intro": "📝 Оформление заказа.",
     "profile_no_orders": "У вас пока нет заказов.",
     "profile_orders_title": "👤 Ваши заказы:",
+    "promotions_empty": "Сейчас нет активных акций.",
 }
 
 

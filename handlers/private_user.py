@@ -1,7 +1,14 @@
 from aiogram import Router, F, Bot
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+from aiogram.types import (
+    Message,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+    FSInputFile,
+    InputMediaPhoto,
+)
 from pathlib import Path
 
 from config.config import conf
@@ -12,7 +19,7 @@ from keyboards.flow_kb import (
     get_product_card_kb,
     get_cart_kb,
 )
-from states.states import CheckoutStates
+from states.states import CheckoutStates, ContactManagerStates
 
 router = Router()
 
@@ -44,8 +51,31 @@ async def open_catalog(message: Message) -> None:
 
 
 @router.message(F.text == "🔥 Акции")
-async def promotions(message: Message) -> None:
-    await message.answer(LEXICON_RU["promotions"])
+async def promotions(message: Message, db) -> None:
+    rows = await db.fetch(
+        """
+        SELECT title, body
+        FROM promotions
+        WHERE is_active = TRUE
+        ORDER BY created_at DESC
+        """
+    )
+
+    if not rows:
+        await message.answer(LEXICON_RU.get("promotions_empty", "Сейчас нет активных акций."))
+        return
+
+    lines: list[str] = [LEXICON_RU["promotions"], ""]
+    for row in rows:
+        title = row["title"]
+        body = row["body"]
+        lines.append(f"🔹 {title}")
+        if body:
+            lines.append(body)
+        lines.append("")
+
+    text = "\n".join(lines).rstrip()
+    await message.answer(text)
 
 
 @router.message(F.text == "👤 Личный кабинет")
@@ -100,7 +130,9 @@ async def delivery(message: Message) -> None:
 
 
 @router.message(F.text == "📞 Связь с менеджером")
-async def contact_manager(message: Message) -> None:
+async def contact_manager(message: Message, state: FSMContext) -> None:
+    await state.set_state(ContactManagerStates.waiting_question)
+    await state.update_data(contact_source="menu", product_id=None)
     await message.answer(LEXICON_RU["contact"])
 
 
@@ -159,26 +191,98 @@ async def _send_product_card(callback: CallbackQuery, product_row, db):
     )
 
     if photos:
-        file_ref = photos[0]["file_id"]
+        # Валидными считаем:
+        # - реально существующие локальные файлы
+        # - Telegram file_id (строки без "/" и "\" и не URL).
+        valid_local: list[Path] = []
+        valid_tg_ids: list[str] = []
 
-        # Поддерживаем как локальные пути к файлам, так и старые варианты (file_id/URL)
-        photo_input = None
-        path = Path(file_ref)
-        if path.is_file():
-            photo_input = FSInputFile(path)
-        else:
-            photo_input = file_ref
+        for row in photos:
+            ref = row["file_id"]
+            p = Path(ref)
+            if p.is_file():
+                valid_local.append(p)
+            else:
+                if (
+                    "/" not in ref
+                    and "\\" not in ref
+                    and not ref.startswith("http://")
+                    and not ref.startswith("https://")
+                ):
+                    valid_tg_ids.append(ref)
 
-        try:
+        file_inputs: list[str | FSInputFile] = []
+
+        # Локальные файлы: если первый имеет суффикс "-1", добираем весь сет
+        if valid_local:
+            first_path = valid_local[0]
+            stems = [first_path]
+            stem = first_path.stem
+            suffix = first_path.suffix
+
+            if stem.endswith("-1"):
+                base = stem[:-2]
+                for p in sorted(first_path.parent.glob(f"{base}-*{suffix}")):
+                    if p.is_file():
+                        stems.append(p)
+
+            unique_paths: list[Path] = []
+            for p in stems:
+                if p not in unique_paths:
+                    unique_paths.append(p)
+
+            for p in unique_paths[:10]:
+                file_inputs.append(FSInputFile(p))
+
+        # Добавляем Telegram file_id до лимита из 10 медиа
+        for fid in valid_tg_ids[: 10 - len(file_inputs)]:
+            file_inputs.append(fid)
+
+        if not file_inputs:
+            # Нет ни одного валидного фото — просто покажем текстовую карточку ниже.
+            await callback.message.answer(
+                text,
+                reply_markup=get_product_card_kb(product_id),
+            )
+            return
+
+        if len(file_inputs) == 1:
+            ref = file_inputs[0]
             await callback.message.answer_photo(
-                photo_input,
+                ref,
                 caption=text,
                 reply_markup=get_product_card_kb(product_id),
             )
             return
-        except Exception:
-            # Если отправка фото не удалась, покажем карточку без фото
-            pass
+
+        # Несколько фото: отправляем альбом (media group) как одно сообщение
+        media: list[InputMediaPhoto] = []
+        for ref in file_inputs:
+            media.append(InputMediaPhoto(media=ref))
+
+        if media:
+            try:
+                # Отправляем альбом без описания
+                await callback.message.answer_media_group(media)
+            except Exception:
+                # Если альбом не ушёл, упадём обратно к одному фото
+                ref = file_inputs[0]
+                await callback.message.answer_photo(
+                    ref,
+                    caption=text,
+                )
+                await callback.message.answer(
+                    text,
+                    reply_markup=get_product_card_kb(product_id),
+                )
+                return
+
+            # После успешного альбома один раз шлём текст с кнопками
+            await callback.message.answer(
+                text,
+                reply_markup=get_product_card_kb(product_id),
+            )
+            return
 
     await callback.message.answer(
         text,
@@ -277,8 +381,21 @@ async def show_sizes_table(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("question:"))
-async def ask_question(callback: CallbackQuery):
+async def ask_question(callback: CallbackQuery, state: FSMContext):
+    # Пользователь задаёт вопрос из карточки товара
+    product_id_raw = callback.data.split(":", maxsplit=1)[1]
+    try:
+        product_id = int(product_id_raw)
+    except ValueError:
+        product_id = None
+
+    await state.set_state(ContactManagerStates.waiting_question)
+    await state.update_data(contact_source="product", product_id=product_id)
+
     await callback.answer("Напишите ваш вопрос в чате, менеджер свяжется с вами.")
+    await callback.message.answer(
+        "Напишите, пожалуйста, ваш вопрос. Менеджер свяжется с вами в ближайшее время."
+    )
 
 
 @router.callback_query(F.data.startswith("add_to_cart:"))
@@ -299,6 +416,71 @@ async def add_to_cart(callback: CallbackQuery, db):
     )
 
     await callback.answer("Товар добавлен в корзину.", show_alert=False)
+
+
+@router.message(ContactManagerStates.waiting_question)
+async def handle_contact_question(
+    message: Message, db, state: FSMContext, bot: Bot
+):
+    text = (message.text or "").strip()
+    if not text:
+        await message.answer("Пожалуйста, напишите текст вашего вопроса.")
+        return
+
+    data = await state.get_data()
+    product_id = data.get("product_id")
+
+    user = message.from_user
+    full_name = user.full_name
+    username = user.username
+
+    row = await db.fetchrow(
+        """
+        INSERT INTO manager_requests (
+            user_id,
+            username,
+            full_name,
+            product_id,
+            question,
+            status
+        )
+        VALUES ($1, $2, $3, $4, $5, 'active')
+        RETURNING id, created_at
+        """,
+        user.id,
+        username,
+        full_name,
+        product_id,
+        text,
+    )
+
+    await state.clear()
+
+    await message.answer(
+        "Спасибо! Ваш вопрос передан менеджеру. Мы свяжемся с вами в ближайшее время."
+    )
+
+    if conf.ADMIN_CHAT_ID:
+        try:
+            admin_message_parts = [
+                f"📞 Новый запрос менеджеру №{row['id']}",
+                "",
+                f"Пользователь: {full_name} (id={user.id})",
+            ]
+            if username:
+                admin_message_parts.append(f"Username: @{username}")
+            if product_id:
+                admin_message_parts.append(f"Товар ID: {product_id}")
+            admin_message_parts.append("")
+            admin_message_parts.append("Вопрос:")
+            admin_message_parts.append(text)
+
+            await bot.send_message(
+                int(conf.ADMIN_CHAT_ID), "\n".join(admin_message_parts)
+            )
+        except Exception:
+            # Не ломаем пользовательский поток при ошибке уведомления админа
+            pass
 
 
 async def _load_cart(user_id: int, db):
@@ -349,6 +531,7 @@ async def _update_cart_message(message: Message, user_id: int, db):
 
 
 @router.message(Command("cart"))
+@router.message(F.text == "🛒 Корзина")
 async def show_cart(message: Message, db):
     user_id = message.from_user.id
     items = await _load_cart(user_id, db)

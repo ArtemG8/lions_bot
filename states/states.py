@@ -15,4 +15,18 @@ class AdminProductStates(StatesGroup):
     edit_description = State()
     edit_price = State()
     add_photo = State()
+    add_category_slug = State()
+    add_name = State()
+    add_price = State()
+    add_description = State()
+
+
+class ContactManagerStates(StatesGroup):
+    waiting_question = State()
+
+
+class AdminPromoStates(StatesGroup):
+    add_title = State()
+    add_body = State()
+
 

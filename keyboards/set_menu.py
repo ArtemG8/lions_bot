@@ -7,7 +7,7 @@ async def set_main_menu(bot: Bot) -> None:
         BotCommand(command="start", description="Запустить бота"),
         BotCommand(command="catalog", description="Открыть каталог"),
         BotCommand(command="cart", description="Корзина"),
-        BotCommand(command="help", description="Помощь"),
+        BotCommand(command="admin", description="Админ-панель"),
     ]
 
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())

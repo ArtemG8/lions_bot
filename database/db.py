@@ -7,6 +7,8 @@ from database.models import (
     CART_ITEMS_TABLE,
     ORDERS_TABLE,
     ORDER_ITEMS_TABLE,
+    MANAGER_REQUESTS_TABLE,
+    PROMOTIONS_TABLE,
 )
 
 
@@ -18,6 +20,8 @@ async def create_tables() -> None:
     await db.execute(CART_ITEMS_TABLE)
     await db.execute(ORDERS_TABLE)
     await db.execute(ORDER_ITEMS_TABLE)
+    await db.execute(MANAGER_REQUESTS_TABLE)
+    await db.execute(PROMOTIONS_TABLE)
 
 
 async def ensure_initial_data() -> None:
