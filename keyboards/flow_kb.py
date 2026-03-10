@@ -14,6 +14,7 @@ def get_main_menu_kb() -> ReplyKeyboardMarkup:
         ],
         [
             KeyboardButton(text="👤 Личный кабинет"),
+            KeyboardButton(text="🛒 Корзина"),
         ],
         [
             KeyboardButton(text="📦 Доставка и оплата"),
